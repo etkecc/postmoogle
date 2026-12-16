@@ -43,9 +43,18 @@
 // someone else, modernc.org/sqlite for instance, take the libc version from that
 // package's go.mod and do not bump it on your own just because a newer libc is
 // tagged.
+//
+// # Deprecated targets
+//
+// windows/386 is deprecated. It stays supported, and tested on its builder,
+// until 2027-01-12, when Microsoft's support for Windows 10 Enterprise LTSC 2021
+// ends. Its support ends after that date. Windows 11 has no 32-bit x86 edition,
+// and new modernc.org projects do not support windows/386. The other 32-bit
+// targets are not affected.
 package libc // import "modernc.org/libc"
 
 import (
+	"bytes"
 	"math"
 	"sync/atomic"
 	"unsafe"
@@ -144,6 +153,15 @@ func Xstrlen(t *TLS, s uintptr) (r Tsize_t) {
 
 func _strlen(t *TLS, s uintptr) (r Tsize_t) {
 	return strlen(s)
+}
+
+// memcmp returns -1/0/+1 rather than musl's difference of the first
+// mismatched bytes; C99 7.21.4 specifies only the sign.
+func memcmp(s1, s2 uintptr, n Tsize_t) int32 {
+	if n == 0 {
+		return 0
+	}
+	return int32(bytes.Compare(unsafe.Slice((*byte)(unsafe.Pointer(s1)), n), unsafe.Slice((*byte)(unsafe.Pointer(s2)), n)))
 }
 
 func X__builtin_ilogb(tls *TLS, x float64) int32 {

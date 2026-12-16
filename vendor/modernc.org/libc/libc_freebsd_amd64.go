@@ -6,13 +6,11 @@ package libc // import "modernc.org/libc"
 
 import (
 	"strings"
-	gotime "time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 	"modernc.org/libc/fcntl"
 	"modernc.org/libc/fts"
-	"modernc.org/libc/stdio"
 	"modernc.org/libc/sys/types"
 	"modernc.org/libc/time"
 	"modernc.org/libc/utime"
@@ -22,23 +20,6 @@ type (
 	long  = int64
 	ulong = uint64
 )
-
-var (
-	startTime = gotime.Now() // For clock(3)
-)
-
-// int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact);
-func Xsigaction(t *TLS, signum int32, act, oldact uintptr) int32 {
-	if __ccgo_strace {
-		trc("t=%v signum=%v oldact=%v, (%v:)", t, signum, oldact, origin(2))
-	}
-	if _, _, err := unix.Syscall(unix.SYS_SIGACTION, uintptr(signum), act, oldact); err != 0 {
-		t.setErrno(err)
-		return -1
-	}
-
-	return 0
-}
 
 // FILE *fopen64(const char *pathname, const char *mode);
 func Xfopen64(t *TLS, pathname, mode uintptr) uintptr {
@@ -242,19 +223,6 @@ func Xchmod(t *TLS, pathname uintptr, mode types.Mode_t) int32 {
 	return 0
 }
 
-// time_t time(time_t *tloc);
-func Xtime(t *TLS, tloc uintptr) time.Time_t {
-	if __ccgo_strace {
-		trc("t=%v tloc=%v, (%v:)", t, tloc, origin(2))
-	}
-	panic(todo(""))
-	// n := time.Now().UTC().Unix()
-	// if tloc != 0 {
-	// 	*(*types.Time_t)(unsafe.Pointer(tloc)) = types.Time_t(n)
-	// }
-	// return types.Time_t(n)
-}
-
 // int utimes(const char *filename, const struct timeval times[2]);
 func Xutimes(t *TLS, filename, times uintptr) int32 {
 	if __ccgo_strace {
@@ -361,20 +329,6 @@ func Xrename(t *TLS, oldpath, newpath uintptr) int32 {
 	return 0
 }
 
-// int mknod(const char *pathname, mode_t mode, dev_t dev);
-func Xmknod(t *TLS, pathname uintptr, mode types.Mode_t, dev types.Dev_t) int32 {
-	if __ccgo_strace {
-		trc("t=%v pathname=%v mode=%v dev=%v, (%v:)", t, pathname, mode, dev, origin(2))
-	}
-	panic(todo(""))
-	// if _, _, err := unix.Syscall(unix.SYS_MKNOD, pathname, uintptr(mode), uintptr(dev)); err != 0 {
-	// 	t.setErrno(err)
-	// 	return -1
-	// }
-
-	// return 0
-}
-
 // int utime(const char *filename, const struct utimbuf *times);
 func Xutime(t *TLS, filename, times uintptr) int32 {
 	if __ccgo_strace {
@@ -411,20 +365,6 @@ func Xchown(t *TLS, pathname uintptr, owner types.Uid_t, group types.Gid_t) int3
 	}
 
 	return 0
-}
-
-// int link(const char *oldpath, const char *newpath);
-func Xlink(t *TLS, oldpath, newpath uintptr) int32 {
-	if __ccgo_strace {
-		trc("t=%v newpath=%v, (%v:)", t, newpath, origin(2))
-	}
-	panic(todo(""))
-	// if _, _, err := unix.Syscall(unix.SYS_LINK, oldpath, newpath, 0); err != 0 {
-	// 	t.setErrno(err)
-	// 	return -1
-	// }
-
-	// return 0
 }
 
 // int dup2(int oldfd, int newfd);
@@ -710,6 +650,7 @@ func Xopendir(t *TLS, name uintptr) uintptr {
 	(*darwinDir)(unsafe.Pointer(p)).h = 0
 	(*darwinDir)(unsafe.Pointer(p)).l = 0
 	(*darwinDir)(unsafe.Pointer(p)).eof = false
+	(*darwinDir)(unsafe.Pointer(p)).pos = 0
 	return p
 }
 
@@ -882,21 +823,6 @@ type Tin6_addr = struct {
 
 var Xin6addr_any = Tin6_addr{}
 
-func Xrewinddir(tls *TLS, f uintptr) {
-	if __ccgo_strace {
-		trc("tls=%v f=%v, (%v:)", tls, f, origin(2))
-	}
-	Xfseek(tls, f, 0, stdio.SEEK_SET)
-}
-
-// clock_t clock(void);
-func Xclock(t *TLS) time.Clock_t {
-	if __ccgo_strace {
-		trc("t=%v, (%v:)", t, origin(2))
-	}
-	return time.Clock_t(gotime.Since(startTime) * gotime.Duration(time.CLOCKS_PER_SEC) / gotime.Second)
-}
-
 func X__maskrune(tls *TLS, _c int32, _f uint64) int32 {
 	return int32(uint32(int32(*(*uint32)(unsafe.Pointer(uintptr(unsafe.Pointer(&X_DefaultRuneLocale)) + 60 + uintptr(_c&0xff)*4)))) & uint32(_f))
 }
@@ -915,40 +841,6 @@ func Xfstatfs(t *TLS, fd int32, buf uintptr) int32 {
 		dmesg("%v: %v: ok", origin(1), fd)
 	}
 	return 0
-}
-
-type lconv = struct {
-	Fdecimal_point      uintptr
-	Fthousands_sep      uintptr
-	Fgrouping           uintptr
-	Fint_curr_symbol    uintptr
-	Fcurrency_symbol    uintptr
-	Fmon_decimal_point  uintptr
-	Fmon_thousands_sep  uintptr
-	Fmon_grouping       uintptr
-	Fpositive_sign      uintptr
-	Fnegative_sign      uintptr
-	Fint_frac_digits    int8
-	Ffrac_digits        int8
-	Fp_cs_precedes      int8
-	Fp_sep_by_space     int8
-	Fn_cs_precedes      int8
-	Fn_sep_by_space     int8
-	Fp_sign_posn        int8
-	Fn_sign_posn        int8
-	Fint_p_cs_precedes  int8
-	Fint_p_sep_by_space int8
-	Fint_n_cs_precedes  int8
-	Fint_n_sep_by_space int8
-	Fint_p_sign_posn    int8
-	Fint_n_sign_posn    int8
-	F__ccgo_pad1        [2]byte
-}
-
-var posix_lconv = lconv{Fdecimal_point: ts + 23, Fthousands_sep: ts + 13, Fgrouping: ts + 13, Fint_curr_symbol: ts + 13, Fcurrency_symbol: ts + 13, Fmon_decimal_point: ts + 13, Fmon_thousands_sep: ts + 13, Fmon_grouping: ts + 13, Fpositive_sign: ts + 13, Fnegative_sign: ts + 13, Fint_frac_digits: Int8FromInt32(255), Ffrac_digits: Int8FromInt32(255), Fp_cs_precedes: Int8FromInt32(255), Fp_sep_by_space: Int8FromInt32(255), Fn_cs_precedes: Int8FromInt32(255), Fn_sep_by_space: Int8FromInt32(255), Fp_sign_posn: Int8FromInt32(255), Fn_sign_posn: Int8FromInt32(255), Fint_p_cs_precedes: Int8FromInt32(255), Fint_p_sep_by_space: Int8FromInt32(255), Fint_n_cs_precedes: Int8FromInt32(255), Fint_n_sep_by_space: Int8FromInt32(255), Fint_p_sign_posn: Int8FromInt32(255), Fint_n_sign_posn: Int8FromInt32(255)} /* localeconv.c:4:27 */
-
-func Xlocaleconv(tls *TLS) uintptr { /* localeconv.c:31:14: */
-	return uintptr(unsafe.Pointer(&posix_lconv))
 }
 
 func X__tolower(tls *TLS, c int32) int32 { /* table.c:1878:20: */

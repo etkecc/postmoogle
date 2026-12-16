@@ -35,12 +35,14 @@ branch.
 | 1.5 | ✅ | ✅ | ✅ | ✅ | — | ✅ |
 | 1.4 | — | — | — | — | — | ✅ |
 | 1.3 | — | — | — | — | — | ✅ |
-| gccgo-14 | — | — | — | — | — | ✅ |
-| gccgo-13 | — | — | — | — | — | ✅ |
-| gccgo-12 | — | — | — | — | — | ✅ |
-| gccgo-11 | — | — | — | — | — | ✅ |
-| gccgo-10 | — | — | — | — | — | ✅ |
-| gccgo-9 | — | — | — | — | — | ✅ |
+| gccgo-16 | [❌](https://github.com/petermattis/goid/actions/runs/49679818389/job/153025807112 "failure") | ✅ | — | ✅ | ✅ | ✅ |
+| gccgo-15 | ✅ | ✅ | — | ✅ | ✅ | ✅ |
+| gccgo-14 | ✅ | ✅ | — | ✅ | ✅ | ✅ |
+| gccgo-13 | ✅ | ✅ | — | ✅ | ✅ | ✅ |
+| gccgo-12 | ✅ | ✅ | — | ✅ | ✅ | ✅ |
+| gccgo-11 | ✅ | ✅ | — | ✅ | ✅ | ✅ |
+| gccgo-10 | ✅ | ✅ | — | ✅ | ✅ | ✅ |
+| gccgo-9 | ✅ | ✅ | — | ✅ | ✅ | ✅ |
 
 ✅ success · ❌ failure · ⏹️ cancelled · ⏭️ skipped · — not in matrix
 <!-- build-status:end -->

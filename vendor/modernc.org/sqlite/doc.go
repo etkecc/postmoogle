@@ -29,6 +29,16 @@
 // environment the process starts with, or call [OFDLocking] from Go. See the
 // [OFDLocking] documentation for the full contract.
 //
+// # Syncing with fdatasync
+//
+// SQLite commits with fsync(2), which on a journaling file system also
+// flushes the file's timestamps through the journal. The library can sync
+// with fdatasync(2) instead, which skips that and keeps a commit just as
+// durable. The switch is process-wide, off by default, and honored on Linux,
+// FreeBSD, illumos and NetBSD: call [Fdatasync] from Go at any time;
+// [FdatasyncEnabled] reports the setting. See the [Fdatasync] documentation
+// for the full contract.
+//
 // # Fragile modernc.org/libc dependency
 //
 // When you import this package you should use in your go.mod file the exact
@@ -53,26 +63,34 @@
 //
 //	OS      Arch    SQLite version
 //	------------------------------
-//	darwin	amd64   3.53.4
-//	darwin	arm64   3.53.4
-//	freebsd	386     3.53.4
-//	freebsd	amd64   3.53.4
-//	freebsd	arm     3.53.4
-//	freebsd	arm64   3.53.4
-//	linux	386     3.53.4
-//	linux	amd64   3.53.4
-//	linux	arm     3.53.4
-//	linux	arm64   3.53.4
-//	linux	loong64 3.53.4
-//	linux	ppc64le 3.53.4
-//	linux	riscv64 3.53.4
-//	linux	s390x   3.53.4
-//	netbsd	amd64   3.53.4
-//	openbsd	amd64   3.53.4
-//	openbsd	arm64   3.53.4
-//	windows	386     3.53.4
-//	windows	amd64   3.53.4
-//	windows	arm64   3.53.4
+//	darwin	amd64   3.54.1
+//	darwin	arm64   3.54.1
+//	freebsd	386     3.54.1
+//	freebsd	amd64   3.54.1
+//	freebsd	arm     3.54.1
+//	freebsd	arm64   3.54.1
+//	illumos	amd64   3.54.1
+//	linux	386     3.54.1
+//	linux	amd64   3.54.1
+//	linux	arm     3.54.1
+//	linux	arm64   3.54.1
+//	linux	loong64 3.54.1
+//	linux	ppc64le 3.54.1
+//	linux	riscv64 3.54.1
+//	linux	s390x   3.54.1
+//	netbsd	amd64   3.54.1
+//	openbsd	amd64   3.54.1
+//	openbsd	arm64   3.54.1
+//	windows	386     3.54.1  deprecated, see below
+//	windows	amd64   3.54.1
+//	windows	arm64   3.54.1
+//
+// windows/386 is deprecated. It stays supported until 2027-01-12, when support
+// for Windows 10 Enterprise LTSC 2021 ends, and a release after that date drops
+// it. Go itself still supports windows/386, so building for it will then fail in
+// this package, not in Go; a program that must keep building for it can stay on
+// the last release that supports it. linux/386, freebsd/386 and the 32-bit ARM
+// targets are not affected.
 //
 // # Benchmarks
 //
@@ -146,11 +164,36 @@
 //
 //	...
 //
+// The dsnURI is a plain file name or a "file:" URI, either optionally followed
+// by '?' and query parameters. [Driver.Open] documents the parameters the
+// driver interprets and how SQLite's own URI parameters, such as mode=ro,
+// reach SQLite.
+//
 // [NewConnector] is an alternative entry point returning a
 // [driver.Connector] for use with [sql.OpenDB]. It opens the same
 // connections sql.Open does, from the same driver, and exists for callers that
 // need to interpose on them -- tracing, metrics, or connection-scoped setup --
 // which sql.Open gives no access to. See its docstring for an example.
+//
+// Connection-scoped state outlives the caller that set it. A [sql.DB] is a
+// pool, and a physical connection returned to it keeps whatever was done on
+// it: PRAGMAs set with Exec, ATTACHed databases, temporary tables, and
+// anything registered through [sql.Conn.Raw]. The next caller to borrow that
+// connection inherits it; the driver does not reset it between borrowers. For
+// state every connection should have, use DSN parameters or a connection hook,
+// which apply to each connection as it is opened. For state only one caller
+// should see, hold a [sql.Conn] for as long as it is needed and undo it, or
+// close that connection, before releasing it.
+//
+// A driver connection reached through [sql.Conn.Raw] is not safe for
+// concurrent use, and must not be used after the function passed to Raw
+// returns; two goroutines using one connection can corrupt memory. Every
+// connection is opened with SQLITE_OPEN_NOMUTEX, SQLite's multi-thread
+// mode: SQLite keeps connections that share a cache apart, but does not
+// serialize calls on one connection. Nor did SQLITE_OPEN_FULLMUTEX, which
+// connections were opened with up to v1.62.0: every call on a connection
+// runs on the same [modernc.org/libc.TLS], and SQLite's connection mutex
+// lets in any caller on the TLS that holds it.
 //
 // # Debug and development versions
 //
@@ -165,7 +208,14 @@
 // which reads them from checkouts of those two repositories placed next to
 // this one. To build a debug or otherwise modified version, adjust the
 // compile-time options in modernc.org/libsqlite3, regenerate there with 'make
-// generate', and vendor the result here.
+// generate', and vendor the result here with
+//
+//	$ make vendor VENDORFLAGS=-allow-dirty
+//
+// since plain 'make vendor' refuses a checkout with uncommitted changes. The
+// vendor.json it writes records the checkout as dirty, so the last step of
+// make vendor and TestVendorStamp both fail, by design: such a tree is for
+// local use and must not be committed or released.
 //
 // # Hacking
 //

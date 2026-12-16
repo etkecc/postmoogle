@@ -361,9 +361,11 @@ var private = table{
 
 var nonprint = table{
 	{0x0000, 0x001F}, {0x007F, 0x009F}, {0x00AD, 0x00AD},
-	{0x070F, 0x070F}, {0x180B, 0x180E}, {0x200B, 0x200F},
-	{0x2028, 0x202E}, {0x206A, 0x206F}, {0xD800, 0xDFFF},
-	{0xFEFF, 0xFEFF}, {0xFFF9, 0xFFFB}, {0xFFFE, 0xFFFF},
+	{0x061C, 0x061C}, {0x070F, 0x070F}, {0x180B, 0x180E},
+	{0x200B, 0x200F}, {0x2028, 0x202E}, {0x2060, 0x2064},
+	{0x2066, 0x206F}, {0xD800, 0xDFFF}, {0xFEFF, 0xFEFF},
+	{0xFFF9, 0xFFFB}, {0xFFFE, 0xFFFF}, {0x13430, 0x1343F},
+	{0x1BCA0, 0x1BCA3}, {0x1D173, 0x1D17A}, {0xE0001, 0xE0001},
 }
 
 // Condition have flag EastAsianWidth whether the current locale is CJK or not.
@@ -395,6 +397,11 @@ func NewCondition() *Condition {
 
 // RuneWidth returns the number of cells in r.
 // See http://www.unicode.org/reports/tr11/
+//
+// It measures r alone. StringWidth measures each grapheme cluster, so it can
+// differ from the sum of RuneWidth over the runes of a string. For example,
+// RuneWidth is 1 for U+2764 and 0 for U+FE0F, but StringWidth of the pair
+// U+2764 U+FE0F is 2.
 func (c *Condition) RuneWidth(r rune) int {
 	// This one compare doubles as the range check and the lazy-LUT check:
 	// out-of-range runes and runes above the built portion of
@@ -437,18 +444,16 @@ func (c *Condition) runeWidthSlow(r rune) int {
 // If options in c is changed, CreateLUT should be called again.
 func (c *Condition) CreateLUT() {
 	const max = 0x110000
-	lut := c.combinedLut
-	if len(c.combinedLut) != 0 {
-		if c.lutEastAsianWidth == c.EastAsianWidth && c.lutStrictEmojiNeutral == c.StrictEmojiNeutral {
-			// The table still matches the flags, so rebuilding it
-			// would produce the same bytes.
-			return
-		}
-		// Remove so we don't use it.
-		c.combinedLut = nil
-	} else {
-		lut = make([]byte, max/2)
+	if len(c.combinedLut) != 0 &&
+		c.lutEastAsianWidth == c.EastAsianWidth &&
+		c.lutStrictEmojiNeutral == c.StrictEmojiNeutral {
+		return
 	}
+
+	// A copy of c may still use the old table. Build a new one without
+	// consulting or overwriting the old entries.
+	c.combinedLut = nil
+	lut := make([]byte, max/2)
 	for i := range lut {
 		i32 := int32(i * 2)
 		x0 := c.RuneWidth(i32)
@@ -514,19 +519,90 @@ func isJoiner(r rune) bool {
 	return inTable(r, joiner)
 }
 
+// clusterText returns s to segment in place of s. When s ends in a lead
+// byte short of the bytes it promises, the segmenter gives up there and
+// glues everything from it onto the cluster before, where the two-cell cap
+// hides it, although the same bytes followed by anything else form
+// clusters of their own. Such a string gets NULs after it, enough for any
+// lead byte to be decoded; as controls they are clusters of their own, and
+// the loops over the clusters stop at len(s) before reaching them.
+func clusterText(s string) string {
+	if endsShort(s) {
+		return s + "\x00\x00\x00"
+	}
+	return s
+}
+
+// endsShort reports whether one of the last three bytes of s is a lead
+// byte that needs more bytes than are left, which is where the segmenter
+// stops decoding. It only looks at the length the lead byte announces, not
+// at whether the bytes after it could continue it, as the segmenter does.
+func endsShort(s string) bool {
+	for i := max(len(s)-3, 0); i < len(s); i++ {
+		b, left := s[i], len(s)-i
+		if b >= 0xC2 && b < 0xE0 && left < 2 ||
+			b >= 0xE0 && b < 0xF0 && left < 3 ||
+			b >= 0xF0 && b < 0xF8 && left < 4 {
+			return true
+		}
+	}
+	return false
+}
+
 // graphemeWidth returns the width of a single grapheme cluster: the sum of
-// the widths of its runes, capped at 2 cells. The cap keeps multi-rune
-// sequences that render as a single glyph (ZWJ emoji, flags, Hangul jamo)
-// from being counted wider than the two cells terminals give them.
+// the widths of its runes, with the part from the first rune that starts a
+// single glyph (an emoji, a regional indicator, a Hangul jamo or syllable)
+// capped at 2 cells. The cap keeps multi-rune sequences that render as one
+// glyph (ZWJ emoji, skin tones, flags, Hangul jamo) from being counted
+// wider than the two cells terminals give them. What comes before it, such
+// as a Prepend rune, and a cluster with no such rune, like a letter with a
+// skin tone modifier after it, are shown rune by rune and summed.
 func (c *Condition) graphemeWidth(cluster string) int {
-	width := 0
+	r, size := utf8.DecodeRuneInString(cluster)
+	if size == len(cluster) {
+		return c.RuneWidth(r) // one rune, never over the cap
+	}
+	// An emoji presentation sequence, a rune followed by U+FE0F, and a
+	// keycap sequence, such as 1 U+FE0F U+20E3, are drawn as one emoji two
+	// cells wide, even when the rune alone is narrow, such as U+2764.
+	//
+	// A digit, # or * followed by U+FE0F and no U+20E3, such as 1 U+FE0F, is
+	// 2 cells too. This is on purpose: emoji-variation-sequences.txt lists
+	// these runes with an emoji form, as it lists U+2764. A terminal can
+	// still draw such a pair as a plain digit, one cell wide, because the
+	// keycap glyph needs the U+20E3.
+	if next, _ := utf8.DecodeRuneInString(cluster[size:]); next == 0xFE0F && inTable(r, emojiForm) {
+		return 2
+	}
+	width, glyph := 0, -1
 	for _, r := range cluster {
-		width += c.RuneWidth(r)
+		w := c.RuneWidth(r)
+		if glyph < 0 && r >= 0x1100 && startsGlyph(r) {
+			glyph = 0
+		}
+		if glyph >= 0 {
+			glyph += w
+		} else {
+			width += w
+		}
 	}
-	if width > 2 {
-		width = 2
+	return width + min(max(glyph, 0), 2)
+}
+
+// startsGlyph reports whether r begins a sequence that a terminal draws as
+// a single glyph however many runes it has.
+func startsGlyph(r rune) bool {
+	switch {
+	case 0x1100 <= r && r <= 0x11FF, // Hangul jamo
+		0xA960 <= r && r <= 0xA97F,   // Hangul jamo extended-A
+		0xAC00 <= r && r <= 0xD7FF,   // Hangul syllables, jamo extended-B
+		0x1F1E6 <= r && r <= 0x1F1FF: // regional indicators
+		return true
+	case r < 0x203C, 0x3299 < r && r < 0x1F004:
+		// Outside the emoji table: spares CJK text the search.
+		return false
 	}
-	return width
+	return inTable(r, emoji)
 }
 
 // StringWidth return width as you can see
@@ -535,6 +611,11 @@ func (c *Condition) StringWidth(s string) (width int) {
 		b := s[0]
 		if b < 0x20 || b == 0x7F {
 			return 0
+		}
+		if b >= 0x80 {
+			// Not UTF-8 on its own: measure it as the U+FFFD every other
+			// path decodes it to, which is ambiguous width.
+			return c.RuneWidth(utf8.RuneError)
 		}
 		return 1
 	}
@@ -565,8 +646,8 @@ graphemes:
 		return
 	}
 	width = 0
-	g := graphemes.FromString(s)
-	for g.Next() {
+	g := graphemes.FromString(clusterText(s))
+	for g.Next() && g.Start() < len(s) {
 		width += c.graphemeWidth(g.Value())
 	}
 	return
@@ -586,9 +667,46 @@ func (c *Condition) runeWidthSum(s string) (int, bool) {
 	return width, true
 }
 
+// fits reports whether StringWidth(s) <= w. A string longer than w bytes is
+// measured only until the width passes w: widths are never negative, so the
+// rest of s cannot bring it back.
+func (c *Condition) fits(s string, w int) bool {
+	if c == nil || len(s) <= w {
+		// A nil c keeps to what StringWidth does with it, and a string this
+		// short has little to gain from stopping early.
+		return c.StringWidth(s) <= w
+	}
+	// ASCII first, by the rule of the fast path of StringWidth.
+	width, i := 0, 0
+	for ; i < len(s) && s[i] < utf8.RuneSelf; i++ {
+		if b := s[i]; b >= 0x20 && b != 0x7F {
+			if width++; width > w {
+				return false
+			}
+		}
+	}
+	for _, r := range s[i:] {
+		if isJoiner(r) {
+			// Runes stop being clusters: measure s again by clusters.
+			width = 0
+			g := graphemes.FromString(clusterText(s))
+			for g.Next() && g.Start() < len(s) {
+				if width += c.graphemeWidth(g.Value()); width > w {
+					return false
+				}
+			}
+			return true
+		}
+		if width += c.RuneWidth(r); width > w {
+			return false
+		}
+	}
+	return width <= w
+}
+
 // Truncate return string truncated with w cells
 func (c *Condition) Truncate(s string, w int, tail string) string {
-	if c.StringWidth(s) <= w {
+	if c.fits(s, w) {
 		return s
 	}
 	w -= c.StringWidth(tail)
@@ -597,8 +715,8 @@ func (c *Condition) Truncate(s string, w int, tail string) string {
 	}
 	var width int
 	pos := len(s)
-	g := graphemes.FromString(s)
-	for g.Next() {
+	g := graphemes.FromString(clusterText(s))
+	for g.Next() && g.Start() < len(s) {
 		chWidth := c.graphemeWidth(g.Value())
 		if width+chWidth > w {
 			pos = g.Start()
@@ -651,8 +769,8 @@ func (c *Condition) TruncateLeft(s string, w int, prefix string) string {
 	var width int
 	pos := len(s)
 
-	g := graphemes.FromString(s)
-	for g.Next() {
+	g := graphemes.FromString(clusterText(s))
+	for g.Next() && g.Start() < len(s) {
 		chWidth := c.graphemeWidth(g.Value())
 
 		if width+chWidth > w {
@@ -700,13 +818,12 @@ func (c *Condition) truncateLeftRunes(s string, w int) (pos, pad int, ok bool) {
 
 // TruncatePrefix cuts the beginning of `s` so the result fits in w cells, with prefix prepended
 func (c *Condition) TruncatePrefix(s string, w int, prefix string) string {
-	if c.StringWidth(prefix) >= w {
-		return prefix
-	}
-
 	sw := c.StringWidth(s)
 	if sw <= w {
 		return s
+	}
+	if c.StringWidth(prefix) >= w {
+		return prefix
 	}
 	w -= c.StringWidth(prefix)
 	if pos, ok := c.truncatePrefixRunes(s, sw, w); ok {
@@ -714,8 +831,8 @@ func (c *Condition) TruncatePrefix(s string, w int, prefix string) string {
 	}
 	var width int
 	var pos int
-	g := graphemes.FromString(s)
-	for g.Next() {
+	g := graphemes.FromString(clusterText(s))
+	for g.Next() && g.Start() < len(s) {
 		chWidth := c.graphemeWidth(g.Value())
 		if sw-(width+chWidth) <= w {
 			pos = g.End()
@@ -764,7 +881,7 @@ func (c *Condition) wrapRunes(s string, w int) (string, bool) {
 			width = 0
 			continue
 		}
-		if width+cw > w {
+		if cw > 0 && width > 0 && width+cw > w {
 			out.WriteByte('\n')
 			width = 0
 		}
@@ -781,8 +898,8 @@ func (c *Condition) Wrap(s string, w int) string {
 		width := 0
 		var out strings.Builder
 		// max keeps the capacity hint from dividing by zero when w is 0;
-		// a non-positive width breaks before every cluster, as it always
-		// has.
+		// a non-positive width puts every visible cluster on a line of its
+		// own.
 		out.Grow(len(s) + len(s)/max(w, 1) + 1)
 		for i := 0; i < len(s); i++ {
 			b := s[i]
@@ -791,13 +908,21 @@ func (c *Condition) Wrap(s string, w int) string {
 				width = 0
 				continue
 			}
+			// CRLF is one cluster that ends the line, as on the
+			// segmenter, so it is never broken before.
+			if b == '\r' && i+1 < len(s) && s[i+1] == '\n' {
+				out.WriteString("\r\n")
+				width = 0
+				i++
+				continue
+			}
 			// Same rule as the StringWidth fast path: no ASCII byte is
 			// wide or ambiguous, so the flags in c cannot change this.
 			cw := 0
 			if b >= 0x20 && b != 0x7F {
 				cw = 1
 			}
-			if width+cw > w {
+			if cw > 0 && width > 0 && width+cw > w {
 				out.WriteByte('\n')
 				width = 0
 			}
@@ -815,8 +940,8 @@ func (c *Condition) Wrap(s string, w int) string {
 	width := 0
 	var out strings.Builder
 	out.Grow(len(s) + len(s)/max(w, 1) + 1)
-	g := graphemes.FromString(s)
-	for g.Next() {
+	g := graphemes.FromString(clusterText(s))
+	for g.Next() && g.Start() < len(s) {
 		cluster := g.Value()
 		// LF and CRLF are each a single cluster
 		if strings.HasSuffix(cluster, "\n") {
@@ -825,7 +950,7 @@ func (c *Condition) Wrap(s string, w int) string {
 			continue
 		}
 		cw := c.graphemeWidth(cluster)
-		if width+cw > w {
+		if cw > 0 && width > 0 && width+cw > w {
 			out.WriteByte('\n')
 			width = 0
 		}
@@ -838,9 +963,8 @@ func (c *Condition) Wrap(s string, w int) string {
 // FillLeft return string filled in left by spaces in w cells
 func (c *Condition) FillLeft(s string, w int) string {
 	width := c.StringWidth(s)
-	count := w - width
-	if count > 0 {
-		return strings.Repeat(" ", count) + s
+	if w > width {
+		return strings.Repeat(" ", w-width) + s
 	}
 	return s
 }
@@ -848,22 +972,31 @@ func (c *Condition) FillLeft(s string, w int) string {
 // FillRight return string filled in left by spaces in w cells
 func (c *Condition) FillRight(s string, w int) string {
 	width := c.StringWidth(s)
-	count := w - width
-	if count > 0 {
-		return s + strings.Repeat(" ", count)
+	if w > width {
+		return s + strings.Repeat(" ", w-width)
 	}
 	return s
 }
 
 // RuneWidth returns the number of cells in r.
 // See http://www.unicode.org/reports/tr11/
+//
+// It measures r alone. StringWidth measures each grapheme cluster, so it can
+// differ from the sum of RuneWidth over the runes of a string. For example,
+// RuneWidth is 1 for U+2764 and 0 for U+FE0F, but StringWidth of the pair
+// U+2764 U+FE0F is 2.
 func RuneWidth(r rune) int {
 	return DefaultCondition.RuneWidth(r)
 }
 
 // IsAmbiguousWidth returns whether is ambiguous width or not.
+//
+// NOTE: The Latin letters of U+0080..U+017F that Unicode gives ambiguous
+// width (ü, é, ß, æ, ø and so on) are reported as ambiguous here, but
+// RuneWidth measures them as one cell even with EastAsianWidth, since
+// terminals draw them narrow in CJK locales too.
 func IsAmbiguousWidth(r rune) bool {
-	return inTable(r, private) || inTable(r, ambiguous)
+	return inTable(r, private) || inTable(r, ambiguous) || inTable(r, ambiguousLatin)
 }
 
 // IsCombiningWidth returns whether is combining width or not.
